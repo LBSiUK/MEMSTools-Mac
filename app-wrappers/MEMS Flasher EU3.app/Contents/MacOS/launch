@@ -1,0 +1,3 @@
+#!/bin/bash
+# Starts "flasher" from the MEMS Tools Wine setup in ~/MEMSTools.
+exec "$HOME/MEMSTools/bin/mems" flasher

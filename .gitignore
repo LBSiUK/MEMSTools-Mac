@@ -1,0 +1,21 @@
+# This folder also holds third-party software (MEMS Tools, Wine) and private ECU
+# files (dumps and logs carry the car's VIN and coding). So everything at the top
+# level is ignored unless it is listed here.
+/*
+!/.gitignore
+!/README.md
+!/build.sh
+!/requirements.txt
+!/bin/
+!/docs/
+!/app-wrappers/
+
+# Built by build.sh
+/bin/libserialfix.dylib
+/bin/wclick.exe
+/bin/auto/winlist
+/bin/auto/venv/
+
+__pycache__/
+*.pyc
+.DS_Store

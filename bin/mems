@@ -1,0 +1,103 @@
+#!/bin/bash
+# MEMS Tools launcher (Wine on macOS).
+#
+#   mems mapper            MEMS Mapper EU3          (the default)
+#   mems flasher           Simple MEMS Flasher EU3
+#   mems terminal          KWP2000 Terminal
+#   mems run <name>        any tool in app/Executables, e.g.  mems run MemsMapper.EU2.64.exe
+#   mems list              list the tools
+#   mems status            cable, COM port, Wine patch and shim checks
+#   mems stop              close everything (Wine session included)
+#
+# The OBD cable is COM1 inside the tools. COM1 points at ~/MEMSTools/cable,
+# which this script keeps linked to the USB serial device while a tool is open,
+# so the cable can be plugged in before or after the tool starts.
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+. "$HERE/env.sh"
+
+EXE_DIR="$MEMS_HOME/app/Executables"
+CABLE_LINK="$MEMS_HOME/cable"
+NTDLL="$MEMS_HOME/wine/lib/wine/x86_64-unix/ntdll.so"
+LOG="$MEMS_HOME/logs/launcher.log"
+mkdir -p "$MEMS_HOME/logs"
+
+say() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG"; echo "$*"; }
+
+find_cable() {
+    local d
+    for d in /dev/cu.usbserial* /dev/cu.wchusbserial*; do
+        [ -e "$d" ] && { echo "$d"; return 0; }
+    done
+    return 1
+}
+
+link_cable() {
+    local new cur
+    new="$(find_cable)" || return 1
+    cur="$(readlink "$CABLE_LINK" 2>/dev/null)"
+    if [ "$new" != "$cur" ]; then
+        ln -sfn "$new" "$CABLE_LINK"
+        say "cable: COM1 -> $new"
+    fi
+}
+
+exe_for() {
+    case "$1" in
+        mapper|"")  echo "MemsMapper.EU3.64.exe" ;;
+        flasher)    echo "MemsFlasher.EU3.64.exe" ;;
+        terminal)   echo "Kwp2000Terminal.64.exe" ;;
+        *)          echo "$1" ;;
+    esac
+}
+
+run_tool() {
+    local exe="$1"
+    if [ ! -f "$EXE_DIR/$exe" ]; then
+        echo "No such tool: $exe   (try: mems list)"; exit 1
+    fi
+    if /usr/bin/python3 -I "$HERE/patch_ntdll.py" --check "$NTDLL" | grep -q -v ': patched$'; then
+        say "WARNING: Wine's ntdll.so is not fully patched; the cable will not work. Run: python3 $HERE/patch_ntdll.py $NTDLL"
+    fi
+    link_cable || say "cable: no USB serial cable found yet (COM1 will work once it is plugged in)"
+
+    cd "$EXE_DIR" || exit 1
+    # DYLD_INSERT_LIBRARIES (set in env.sh) must reach Wine directly: Apple's own
+    # tools (nohup, env, open ...) strip it, so no wrapper in between.
+    "$WINE" "C:\\MEMSTools\\Executables\\$exe" >> "$MEMS_HOME/logs/wine.log" 2>&1 &
+    local pid=$!
+    say "started $exe (pid $pid)"
+
+    # Keep COM1 pointed at the cable while the tool is open.
+    while kill -0 "$pid" 2>/dev/null; do
+        link_cable >/dev/null
+        sleep 2
+    done
+    say "$exe closed"
+}
+
+case "${1:-mapper}" in
+    list)
+        ls "$EXE_DIR" | grep -i '\.64\.exe$'
+        ;;
+    status)
+        echo "Cable device : $(find_cable || echo 'none plugged in')"
+        echo "COM1 link    : $(readlink "$CABLE_LINK" 2>/dev/null || echo 'not set yet')"
+        echo "COM1 in Wine : $(readlink "$WINEPREFIX/dosdevices/com1" 2>/dev/null || echo 'missing')"
+        echo "Wine patch   :"; /usr/bin/python3 -I "$HERE/patch_ntdll.py" --check "$NTDLL" | sed 's/^/   /'
+        echo "Serial shim  : $([ -f "$HERE/libserialfix.dylib" ] && echo present || echo MISSING)"
+        echo "Shim log     : $SERIALFIX_LOG"; tail -5 "$SERIALFIX_LOG" 2>/dev/null | sed 's/^/   /'
+        ;;
+    stop)
+        "$WINESERVER" -k; echo "stopped"
+        ;;
+    run)
+        shift; run_tool "$1"
+        ;;
+    -h|--help|help)
+        sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+        ;;
+    *)
+        run_tool "$(exe_for "$1")"
+        ;;
+esac
